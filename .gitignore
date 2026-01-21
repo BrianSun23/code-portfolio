@@ -1,0 +1,4 @@
+
+# Ignore large scraper outputs
+projects/irsc-webscraper/data/*.csv
+projects/irsc-webscraper/data/songcharts1000/
