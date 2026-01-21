@@ -1,0 +1,285 @@
+---
+title: "Brian Sun Lab 3"
+author: "PSTAT 131/231"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+  pdf_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE, message = FALSE,
+                      warning = FALSE)
+
+```
+
+## Binary Classification
+
+For this assignment, we will be working with part of a [Kaggle data set](https://www.kaggle.com/c/titanic/overview) that was the subject of a machine learning competition and is often used for practicing ML models. The goal is classification; specifically, to predict which passengers would survive the [Titanic shipwreck](https://en.wikipedia.org/wiki/Titanic).
+
+![Fig. 1: RMS Titanic departing Southampton on April 10, 1912.](images/RMS_Titanic.jpg){width="363"}
+
+Load the data from `data/titanic.csv` into *R* and familiarize yourself with the variables it contains using the codebook (`data/titanic_codebook.txt`).
+
+Notice that `survived` and `pclass` should be changed to factors. When changing `survived` to a factor, you may want to reorder the factor so that *"Yes"* is the first level.
+
+Make sure you load the `tidyverse` and `tidymodels`!
+
+*Remember that you'll need to set a seed at the beginning of the document to reproduce your results.*
+
+### Question 1
+
+Split the data, stratifying on the outcome variable, `survived.` You should choose the proportions to split the data into. Verify that the training and testing data sets have the appropriate number of observations. Take a look at the training data and note any potential issues, such as missing data.
+
+Why is it a good idea to use stratified sampling for this data?
+
+```{r}
+
+library(fastmap)
+library(tidyverse)
+library(tidymodels)
+library(ggplot2)
+library(corrr)
+library(dplyr)
+library(tidyr)
+library(corrplot)
+library(ISLR) 
+library(ISLR2)
+library(klaR)
+library(discrim)
+tidymodels_prefer()
+
+
+
+titandata=read.csv('titanic.csv')
+
+titandata=titandata %>% 
+  mutate(survived=factor(survived,levels=c("Yes","No")),pclass=factor(pclass))
+
+titansplt=initial_split(titandata,prop=.7,strata=survived)
+tttrain=training(titansplt)
+tttest=testing(titansplt)
+
+```
+Stratified Sampling is a good idea for this data as we want to get a comprehensive view on how factors such as age, class, etc. have on our survival chances in this population of titanic passengers. 
+
+### Question 2
+
+Using the **training** data set, explore/describe the distribution of the outcome variable `survived`.
+
+Create a [percent stacked bar chart](https://r-graph-gallery.com/48-grouped-barplot-with-ggplot2) (recommend using `ggplot`) with `survived` on the *x*-axis and `fill = sex`. Do you think `sex` will be a good predictor of the outcome?
+
+Create one more percent stacked bar chart of `survived`, this time with `fill = pclass`. Do you think passenger class will be a good predictor of the outcome?
+
+Why do you think it might be more useful to use a [percent stacked bar chart](https://r-graph-gallery.com/48-grouped-barplot-with-ggplot2) as opposed to a traditional stacked bar chart?
+
+```{r}
+
+ggplot(tttrain,aes(x=survived, fill=sex))+geom_bar(position="fill")
+ggplot(tttrain,aes(x=survived,fill=pclass))+geom_bar(position="fill")
+
+```
+ I think sex and class will both be good predictors for survival outcome as we can see distinct differences between rates of survival amongst these predictors.
+ 
+ A percentage stacked bar chart would be a better tool for visualization and comparison amongs the two columns and would make more distinct and precise information. 
+### Question 3
+
+Using the **training** data set, create a correlation matrix of all continuous variables. Visualize the matrix and describe any patterns you see. Are any predictors correlated with each other? Which ones, and in which direction?
+
+```{r}
+
+tcor=tttrain %>% 
+  select(passenger_id, age, sib_sp, parch, fare) %>%
+  correlate()
+rplot(tcor)+theme_dark()
+
+```
+sib_sp and parch are positively correlated which makes sense as passengers with siblings on board are more likely to have parents/children on board. sib_sp and age are slightly negatively correlated which means the older the passenger the less likely they are to have siblings. 
+### Question 4
+
+Using the **training** data, create a recipe predicting the outcome variable `survived`. Include the following predictors: ticket class, sex, age, number of siblings or spouses aboard, number of parents or children aboard, and passenger fare.
+
+Recall that there were missing values for `age`. To deal with this, add an imputation step using `step_impute_linear()`. Next, use `step_dummy()` to **dummy** encode categorical predictors. Finally, include interactions between:
+
+-   Sex and passenger fare, and
+-   Age and passenger fare.
+
+You'll need to investigate the `tidymodels` documentation to find the appropriate step functions to use.
+
+```{r}
+
+titan_recipe=recipe(survived ~ pclass+sex+age+sib_sp+parch+fare,data=tttrain) %>% 
+  step_impute_linear(age,impute_with=imp_vars(sib_sp)) %>% 
+  step_dummy(all_nominal_predictors()) %>% 
+  step_interact(terms=~starts_with('sex'):fare+age:fare) %>% 
+  step_center(all_predictors()) %>% 
+  step_scale(all_predictors())
+
+
+```
+
+### Question 5
+
+Specify a **logistic regression** model for classification using the `"glm"` engine. Then create a workflow. Add your model and the appropriate recipe. Finally, use `fit()` to apply your workflow to the **training** data.
+```{r}
+
+lreg=logistic_reg() %>% set_engine("glm") %>% set_mode("classification")
+lregwflw=workflow() %>% add_model(lreg) %>% add_recipe(titan_recipe)
+lregfit=fit(lregwflw,tttrain)
+
+```
+
+***Hint: Make sure to store the results of `fit()`. You'll need them later on.***
+
+### Question 6
+
+**Repeat Question 5**, but this time specify a linear discriminant analysis model for classification using the `"MASS"` engine.
+```{r}
+
+lindisc=discrim_linear() %>% set_mode("classification") %>% set_engine("MASS")
+lindiscwflw=workflow() %>% add_model(lindisc) %>% add_recipe(titan_recipe)
+lindiscfit=fit(lindiscwflw,tttrain)
+
+```
+
+### Question 7
+
+**Repeat Question 5**, but this time specify a quadratic discriminant analysis model for classification using the `"MASS"` engine.
+
+
+```{r}
+
+  qdisc = discrim_quad() %>% set_mode("classification") %>% set_engine("MASS")
+  qdiscwkflw=workflow() %>% add_model(qdisc) %>% add_recipe(titan_recipe)
+  qdiscfit=fit(qdiscwkflw,tttrain)
+
+```
+
+
+
+### Question 8
+
+**Repeat Question 5**, but this time specify a *k*-nearest neighbors model for classification using the `"kknn"` engine. Choose a value for *k* to try.
+
+```{r}
+
+knear=nearest_neighbor(neighbors=7) %>% set_engine("kknn") %>% set_mode("classification")
+knearwflow=workflow() %>% add_model(knear) %>% add_recipe(titan_recipe)
+knearfit=fit(knearwflow,tttrain)
+
+```
+
+### Question 9
+
+Now you've fit four different models to your training data.
+
+Use `predict()` and `bind_cols()` to generate predictions using each of these 4 models and your **training** data. Then use the metric of **area under the ROC curve** to assess the performance of each of the four models.
+
+
+```{r}
+
+logreg=predict(lregfit,new_data=tttrain %>% select(-survived),type="class")
+logreg=bind_cols(logreg,tttrain %>% select(survived))
+logrega=augment(lregfit,new_data=tttrain) %>% roc_auc(survived,.pred_Yes)
+
+lindiscrm=predict(lindiscfit,new_data=tttrain %>% select(-survived),type="class")
+lindiscrm=bind_cols(lindiscrm,tttrain %>% select(survived))
+lindiscrma=augment(lindiscfit,new_data=tttrain) %>% roc_auc(survived,.pred_Yes)
+
+
+knearm=predict(knearfit,new_data=tttrain %>% select(-survived),type="class")
+knearm=bind_cols(knearm,tttrain %>% select(survived)) 
+knearma=augment(knearfit,new_data=tttrain) %>% roc_auc(survived,.pred_Yes)
+
+
+qdiscrm=predict(qdiscfit,new_data=tttrain %>% select(-survived),type="class")
+qdiscrm=bind_cols(qdiscrm,tttrain) %>% select(survived)
+qdiscrma=augment(qdiscfit,new_data=tttrain) %>% roc_auc(survived,.pred_Yes)
+
+logrega
+lindiscrma
+knearma
+qdiscrma
+
+```
+
+
+### Question 10
+
+Fit all four models to your **testing** data and report the AUC of each model on the **testing** data. Which model achieved the highest AUC on the **testing** data?
+
+Using your top-performing model, create a confusion matrix and visualize it. Create a plot of its ROC curve.
+
+How did your best model perform? Compare its **training** and **testing** AUC values. If the values differ, why do you think this is so?
+```{r}
+
+logreg=predict(lregfit,new_data=tttest %>% select(-survived),type="class")
+logreg=bind_cols(logreg,tttest %>% select(survived)) 
+logrega=augment(lregfit,new_data=tttest) %>% roc_auc(survived,.pred_Yes)
+
+lindiscrm=predict(lindiscfit,new_data=tttest %>% select(-survived),type="class")
+lindiscrm=bind_cols(lindiscrm,tttest %>% select(survived)) 
+lindiscrma=augment(lindiscfit,new_data=tttest) %>% roc_auc(survived,.pred_Yes)
+
+qdiscrm=predict(qdiscfit,new_data=tttest %>% select(-survived),type="class")
+qdiscrm=bind_cols(qdiscrm,tttest) %>% select(survived)
+qdiscrma=augment(qdiscfit,new_data=tttest) %>% roc_auc(survived,.pred_Yes)
+
+knearm=predict(knearfit,new_data=tttest %>% select(-survived),type="class")
+knearm=bind_cols(knearm,tttest %>% select(survived))
+knearma=augment(knearfit,new_data=tttest) %>% roc_auc(survived,.pred_Yes)
+
+logrega
+lindiscrma
+knearma
+qdiscrma
+
+
+besttest <- fit(knearwflow, tttrain)
+besttest_results <- augment(besttest, new_data = tttrain)
+besttest_results %>% roc_curve(survived, .pred_Yes) %>% autoplot()
+besttest_results %>% conf_mat(truth = survived, estimate = .pred_class) %>% autoplot(type = "heatmap")
+besttest_results %>% roc_auc(survived, .pred_Yes)
+```
+My best model is my k nearest neighbors model as it has the highest AUC. The training data AUC is greater than the testing because of possible overfitting to training data. 
+
+### Required for 231 Students
+
+In a binary classification problem, let $p$ represent the probability of class label $1$, which implies that $1 - p$ represents the probability of class label $0$. The *logistic function* (also called the "inverse logit") is the cumulative distribution function of the logistic distribution, which maps a real number *z* to the open interval $(0, 1)$.
+
+### Question 11
+
+Given that:
+
+$$
+p(z)=\frac{e^z}{1+e^z}
+$$
+
+Prove that the inverse of a logistic function is indeed the *logit* function:
+
+$z(p)=ln(p/(1-p))$
+$e^z=p/(1-p)$
+$e^z(1-p)=p$
+$e^z-e^zp-p=0$
+$p(1+e^z)=e^z$
+$p=e^z/(1+e^z)$
+
+$$
+z(p)=ln\left(\frac{p}{1-p}\right)
+$$
+
+### Question 12
+
+Assume that $z = \beta_0 + \beta_{1}x_{1}$ and $p = logistic(z)$. How do the odds of the outcome change if you increase $x_{1}$ by two? Demonstrate this.
+
+The odds of p increase as we increase $x_{1}$ by two. This is because by increasing $x_{1}$, we increase the numerator by a greater percentage than the denominator, thereby giving us a larger fraction and a probability approaching 1. 
+
+Assume now that $\beta_1$ is negative. What value does $p$ approach as $x_{1}$ approaches $\infty$? What value does $p$ approach as $x_{1}$ approaches $-\infty$? Demonstrate.
+
+If we assume that $\beta_1$ is negative and we move $x_{1}$ towards $\infty$, we see that p approaches zero and if we make $x_{1}$ approach $-\infty$ then p approaches 1. 
+
+

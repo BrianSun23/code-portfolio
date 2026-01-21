@@ -1,0 +1,223 @@
+---
+title: "Nutrition ML Project"
+author: "Brian Sun"
+date: "2024-06-11"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document:
+    df_print: paged
+header-includes: \usepackage{amssymb}
+---
+##131 Machine Learning Project by Brian Sun
+
+##Introduction
+The goal of my project is to develop various machine learning models that help predict and analyze the nutritional and caloric content within various product offerings at fast food stores. 
+
+With the US fast food industry growing to well over 300 billion as of 2022, the prevalence and impact of fast food chains has continued to play a big role in the diets of Americans. This continued growth is also matched with a growing awareness and concern on the health of Americans and the quality of food that we put into our bodies. It goes to say that most Americans rarely bat an eye to the large list of numbers and ingredients that compose of the food we eat, and the concept of nutritious and healthy food being a confusing and challenging problem for many. My emphasis through this project is to illustrate and categorize the various food offerings of fast food chains as these foods are accesible to nearly everyone in the US and show the connections within their nutritional compositions. 
+
+##Dataset 
+The dataset I am working with is obtained through Kaggle at https://www.kaggle.com/datasets/joebeachcapital/fast-food. The dataset contains various fast food offerings at established chains along with their nutritional content. 
+
+The dataset is comprised of 1148 total observations with 14 variables. 
+1) Company
+This variable identifies the fast food chain of which the product belongs to, with the dataset only comprising of items from McDonald's, Burger King, Wendy's, Pizza Hut, Taco Bell, and KFC.
+2) Item
+This variable identifies the name of the item (Double Cheeseburger, McRib, etc.), the items in this dataset range from sandwiches, burgers, pizzas, milkshakes, sodas, and more. 
+3) Calories
+The amount of calories in the entire item, not per serving. 
+4) Calories from Fat
+The amount of calories accounted by the items fat content
+5) Total Fat
+The amount of fat in the items in grams
+6) Saturated Fat
+The amount of saturated fat in the items in grams
+7) Trans Fat
+The amount of trans fat in the items in grams
+8) Cholesterol
+The amount of cholesterol in the items in milligrams
+9) Sodium
+The amount of sodium in the items in milligrams
+10) Carbs
+The amount of carbohydrates in the items in grams
+11) Fiber
+The amount of fiber in the items in grams
+12) Sugars
+The amount of sugar in the items in grams
+13) Protein
+The amount of protein in the items in grams
+14) Weight Watchers pnts
+How the fast food item ranks through the weight watchers program, which assigns points to foods in terms of how effective it is at weight loss and its nutrient/caloric values (less points being better). There are missing values for a select amount of items in the dataset and I will largely be ignoring this variable. 
+
+##Packages setup
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(tidymodels)
+library(ISLR)
+library(ISLR2)
+library(ggplot2)
+library(corrplot)
+library(ggthemes)
+library(kableExtra)
+library(visdat)
+library(discrim)
+library(poissonreg)
+library(corrr)
+library(klaR)
+library(glmnet)
+library(modeldata)
+library(janitor)
+library(naniar)
+library(themis)
+library(vip)
+library(GGally)
+library(kknn)
+
+tidymodels_prefer()
+```
+##Data loading/preprocessing
+I start by reading the csv file and inputing the data into a dataframe. Proceeding steps include cleaning up variable names with clean_names() for easier access and then removing the weight watchers variable in which we have no interest in. We then convert all the numerical variables in the dataset (calories, fat, etc.) into numerical entries so we can run our models.
+
+I also manually trimmed out entries in the dataset down to 781 observations, as I removed recurring items such as sodas and condiments that were counted multiple times across the companies. We also see that there are missing values for some items in the dataframe in which we will impute to zero, with the exception of calories_from_fat. I also removed the total fat variable in replacement for other fat, in which we count the grams of fat that is not unsaturated or trans fat, therefore removing double counting grams of fat in our models. 
+```{r}
+fastfood=read.csv('fastfoodcalsrev.csv')
+fastfood=fastfood %>% clean_names() %>% select(-weight_watchers_pnts)
+fastfood = fastfood %>%
+  mutate(across(-c(company, item), ~ if(is.character(.)) as.numeric(.) else .))%>%
+  mutate(across(-calories_from_fat, ~ replace(., is.na(.), 0))) %>% 
+  mutate(other_fat_g = total_fat_g - saturated_fat_g - trans_fat_g) %>%
+  select(-total_fat_g)
+na_per_column <- colSums(is.na(fastfood))
+print(na_per_column)
+head(fastfood)
+```
+##Correlation Matrix
+```{r}
+cor_matrix <- cor(select(fastfood, where(is.numeric)), use = "pairwise.complete.obs")
+print(round(cor_matrix,4))
+corrplot(cor_matrix, method = "circle",type="lower",diag=FALSE)
+ggpairs(fastfood,aes(colour = company),diag = list(continuous = "barDiag"),
+        upper = list(continuous = "points"),
+        lower = list(continuous = "points"),columns=c(3,5:13),alpha = 0.1,
+        panel_size = 10,size=.5)
+```
+I created a correlation matrix for the numerical variables in our data set and we can see that the majority of variables are positively correlated with each other. Many of these variable correlations make intuitive sense, such as calories from fat being strongly correlated with the other fat variables. It is also interesting to note that every variable is positively correlated with calories. There are a few negatively correlated variables such as sugars to sodium, fiber to sugars, sugars to other fat, and protein to sugars.
+
+##Training Test Split and K Fold Cross Validation
+```{r}
+set.seed(69420)
+foodsplit = initial_split(fastfood,prop=.7,strata="company")
+foodtrain = training(foodsplit)
+foodtest = testing(foodsplit)
+foodsplit ; foodtrain |> dim(); foodtest |> dim()
+foodfolds= vfold_cv(foodtrain,v=5,strata="company")
+
+```
+In splitting my data I used a 70% to 30% split so I have enough observations in both the training and testing data, as well as stratifying the data by item company so each set has a similar distribution of items from every company. For K Fold cross validation I chose the standard of 5 folds and again stratified by company. both sets add to 781 observations so nothing was ommited or loss in the split. 
+
+##Recipe Creation
+```{r}
+calrecipe=recipe(calories~other_fat_g+saturated_fat_g+trans_fat_g+cholesterol_mg+sodium_mg+carbs_g+fiber_g+sugars_g+protein_g,data=foodtrain) %>%
+  step_normalize(all_predictors()) %>% 
+  step_center(all_predictors()) %>% 
+  step_scale(all_predictors())
+```
+I create my recipe to predict calories by taking predictors of other fat, saturated fat, trans fat, cholestrol, sodium, fiber, sugars, and protein. All data is also normalized, centered, and scaled properly for consistency. 
+##Linear Regression
+```{r}
+lm_model=linear_reg() %>% 
+  set_engine('lm')
+linreg_wflow <- workflow() %>% 
+  add_model(lm_model) %>% 
+  add_recipe(calrecipe)
+
+linreg_fit <- fit(linreg_wflow, foodtrain)
+head(linreg_fit)
+```
+We run our multiple linear regression model and fit the training data unto it, in which we can see the values of our intercept and our coefficients. It is interesting to note that our coefficients are all almost positive in which matches our previous correlation plot when compared to calories. 
+##Evaluation
+```{r}
+food_summary <- metric_set(rmse, rsq, mae)
+food_testreg <- predict(linreg_fit, new_data = foodtest %>% select(-calories))
+food_testreg <- bind_cols(food_testreg, foodtest %>% select(calories))
+
+food_summary(food_testreg, truth = calories, 
+                estimate = .pred)
+
+```
+We proceed to fit our testing data onto the regression and land a rmse of 6.783 and a rsquared value of .9989
+
+##KNN Model 
+```{r}
+KNN <- nearest_neighbor(neighbors = tune()) %>% 
+  set_engine("kknn") %>% 
+  set_mode("regression")
+KNN_wflow <- workflow() %>% 
+  add_model(KNN) %>% 
+  add_recipe(calrecipe)
+
+neighbors_grid <- grid_regular(neighbors(range = c(1, 10)), levels = 9)
+tuned_KNN <- tune_grid(object = KNN_wflow, resamples = foodfolds, grid = neighbors_grid)
+
+collect_metrics(tuned_KNN)
+show_best(tuned_KNN,metric="rmse")
+topknn=select_best(tuned_KNN,metric="rmse")
+KNN_fit <- finalize_workflow(KNN_wflow,topknn)
+finalfit <- fit(KNN_fit, foodtrain)
+```
+In our KNN Model, we set up the grid to tune the # of neighbors from 1-10 and observe that our highest performing KNN model is with 3 neighbors and a lowest rmse of 49.06. 
+##Evaluation
+```{r}
+foodtestKNN <- predict(finalfit, new_data = foodtest %>% select(-calories))
+foodtestKNN <- bind_cols(foodtestKNN, foodtest %>% select(calories))
+
+food_summary(foodtestKNN, truth = calories, 
+                estimate = .pred)
+
+```
+We then select this model and fit our testing data onto it achieving a rmse of 42.68 and a rsquared value of .958.
+##Random Forest Model
+```{r}
+ranfor=rand_forest(mtry=tune(),trees=tune(),min_n=tune()) %>% 
+  set_mode("regression") %>% 
+  set_engine("ranger",importance="impurity")
+
+ranforwkflw=workflow() %>% 
+  add_model(ranfor) %>% 
+  add_recipe(calrecipe)
+
+ranforgrid=grid_regular(mtry(range=c(1,9)),trees(range=c(25,50)),min_n(range=c(10,20)),levels=9)
+
+tunedranfor=tune_grid(ranforwkflw,resamples=foodfolds,grid=ranforgrid)
+autoplot(tunedranfor)+theme_minimal()
+show_best(tunedranfor,metric="rmse")
+optranfor=select_best(tunedranfor,metric="rmse")
+finalranfor=finalize_workflow(ranforwkflw,optranfor)
+finalranfor=fit(finalranfor,data=foodtrain)
+food_summary <- metric_set(rmse, rsq, mae)
+
+ranf_testreg <- predict(finalranfor, new_data = foodtest %>% select(-calories))
+ranf_testreg <- bind_cols(ranf_testreg, foodtest %>% select(calories))
+
+food_summary(ranf_testreg, truth = calories, 
+                estimate = .pred)
+```
+For our random forest model, we again tune all three of our parameters (mtry,trees, and min_n) and observe that our highest performing model achieved a rmse of 37.44 with (mtry=8,trees=40, and min_n=11), in which we then fit onto our testing data, achieving a rmse of 39.423 and a r squared of .965.
+##Test Case
+I am going to run all three models on one of my personal favorite fast food items, the ChickFilA Deluxe Chicken Sandwich which clocks in to 490 calories. Given that the dataset did not contain any ChickFilA items, lets see how well our models perform. 
+```{r}
+pred=data.frame(calories=NA,other_fat_g=16,saturated_fat_g=6,trans_fat_g=0,cholesterol_mg=85,sodium_mg=1700,carbs_g=43,fiber_g=1,sugars_g=7,protein_g=32)
+predictedfood=predict(linreg_fit,new_data=pred %>% select(-calories))
+predictedfood
+predictedfood=predict(finalfit,new_data=pred %>% select(-calories))
+predictedfood
+predictedfood=predict(finalranfor,new_data=pred %>% select(-calories))
+predictedfood
+```
+As we see, all three models were within 20 calories of the true caloric content of the sandwich given the imputed nutrient composition. 
+
+##Conclusion
+In conclusion, we see that the best performing model on our data was our linear regression model, which had the highest rsquared value and the lowest rmse value. I think this can be explained by our dataset being fairly straightwforward with most our predictors having direct correlation with our variable of interest (calories). However I do believe that the model definetly has issues with overfitting and I would love to have worked with a larger dataset and potentially have more predictors to work with. Other topics I could do in the future with this dataset include trying to classify items through their nutrient compositons into distinct types such as (shakes, sandwiches, desserts, etc.). Nutrition and health has always been a personal interest of mine and Im glad to have utilized my learnings in 131 to create this project. 
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.

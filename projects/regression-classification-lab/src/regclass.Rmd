@@ -1,0 +1,318 @@
+---
+title: "Brian Sun Lab 4"
+author: "PSTAT 131/231"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+  pdf_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE,
+                      warning = FALSE)
+
+library(tidymodels)
+library(ISLR)
+library(ISLR2)
+library(tidyverse)
+library(ggthemes)
+library(glmnet)
+library(modeldata)
+library(janitor)
+library(naniar)
+library(corrplot)
+library(themis)
+tidymodels_prefer()
+```
+
+## Resampling
+
+For this assignment, we will be working with **two** of our previously used data sets -- one for classification and one for regression. For the classification problem, our goal is (once again) to predict which passengers would survive the Titanic shipwreck. For the regression problem, our goal is (also once again) to predict abalone age.
+
+Load the data from `data/titanic.csv` and `data/abalone.csv` into *R* and refresh your memory about the variables they contain using their attached codebooks.
+
+Make sure to change `survived` and `pclass` to factors, as before, and make sure to generate the `age` variable as `rings` + 1.5!
+
+*Remember that you'll need to set a seed at the beginning of the document to reproduce your results.*
+
+### Section 1: Regression (abalone age)
+
+#### Question 1
+
+Follow the instructions from [Homework 2]{.underline} to split the data set, stratifying on the outcome variable, `age`. You can choose the proportions to split the data into. Use *k*-fold cross-validation to create 5 folds from the training set.
+
+Set up the same recipe from [Homework 2]{.underline}.
+
+```{r}
+data=read_csv('abalone.csv')
+data=data %>%
+mutate(age=rings+1.5)
+set.seed(1353)
+abasplit = initial_split(data,prop=.8,strata=height)
+dtrain = training(abasplit)
+dtest = testing(abasplit)
+dscale= vfold_cv(dtrain,v=5)
+abalone_recipe=recipe(age~type + longest_shell + diameter+height + whole_weight + shucked_weight + viscera_weight + shell_weight, data = dtrain) %>% 
+step_dummy(type) %>%
+step_interact(terms= ~ starts_with('type'):shucked_weight) %>%
+step_interact(terms=~longest_shell:diameter) %>%
+step_interact(terms=~shucked_weight:shell_weight) %>%
+step_center(all_predictors()) %>%
+step_scale(all_predictors())
+
+
+```
+
+#### Question 2
+
+In your own words, explain what we are doing when we perform *k*-fold cross-validation:
+
+-   What **is** *k*-fold cross-validation?
+
+k fold cross validation is when we take the data and split it into k subsets and the model is trained k times using each subset as a training set and fits the remaining, and then the metrics of performance are averaged among the k trials and reported. 
+
+-   Why should we use it, rather than simply comparing our model results on the entire training set?
+
+Using k fold cross validation gives a more comprehensive review of model performance by using multiple subsets of data and training trials.
+
+-   If we split the training set into two and used one of those two splits to evaluate/compare our models, what resampling method would we be using?
+
+If we split the training set into two and used one of them to evaluate our model, we would be using the validation set approach. 
+
+#### Question 3
+
+Set up workflows for three models:
+
+1.  *k*-nearest neighbors with the `kknn` engine, tuning `neighbors`;
+2.  linear regression;
+3.  elastic net **linear** regression, tuning `penalty` and `mixture`.
+
+Use `grid_regular` to set up grids of values for all of the parameters we're tuning. Use values of `neighbors` from $1$ to $10$, the default values of penalty, and values of mixture from $0$ to $1$. Set up 10 levels of each.
+
+```{r}
+knnmod=nearest_neighbor(neighbors=tune()) %>% 
+  set_mode("regression") %>% 
+  set_engine("kknn")
+
+knnmod_wkflw=workflow() %>% 
+  add_model(knnmod) %>% 
+  add_recipe(abalone_recipe)
+
+linreg=linear_reg() %>% 
+  set_mode("regression") %>% 
+  set_engine("lm")
+
+linreg_wkflw=workflow() %>% 
+  add_model(linreg) %>% 
+  add_recipe(abalone_recipe)
+
+elaslinreg=linear_reg(mixture=tune(),penalty=tune()) %>% 
+  set_mode("regression") %>% 
+  set_engine("glmnet")
+
+elaslinreg_wkflw=workflow() %>% 
+  add_model(elaslinreg) %>% 
+  add_recipe(abalone_recipe)
+
+nghbrgird=grid_regular(neighbors(range=c(1,10)),levels=10)
+pengrid=grid_regular(penalty(),mixture(range=c(0,1)),levels=10)
+
+
+
+
+```
+
+How many models total, **across all folds**, will we be fitting to the **abalone** **data**? To answer, think about how many folds there are, how many combinations of model parameters there are, and how many models you'll fit to each fold.
+
+We fit a total of 555 models evenly across all folds
+#### Question 4
+
+Fit all the models you created in Question 3 to your folded data.
+
+*Suggest using `tune_grid()`; see the documentation and examples included for help by running `?tune_grid`*. *You can also see the code in **Lab 4** for help with the tuning process.*
+```{r}
+tunekknn=tune_grid(knnmod_wkflw,resamples=dscale,grid=nghbrgird,metrics=metric_set(rmse))
+tunelinreg=tune_grid(linreg_wkflw,resamples=dscale,,metrics=metric_set(rmse))
+tuneelas=tune_grid(elaslinreg_wkflw,resamples=dscale,grid=pengrid,metrics=metric_set(rmse))
+
+
+```
+
+#### Question 5
+
+Use `collect_metrics()` to print the mean and standard errors of the performance metric ***root mean squared error (RMSE)*** for each model across folds.
+
+Decide which of the models has performed the best. Explain how/why you made this decision. Note that each value of the tuning parameter(s) is considered a different model; for instance, KNN with $k = 4$ is one model, KNN with $k = 2$ another.
+```{r}
+collect_metrics(tunekknn)
+collect_metrics(tunelinreg)
+collect_metrics(tuneelas)
+
+select_by_one_std_err(tunekknn, desc(neighbors), metric = "rmse")
+select_by_one_std_err(tuneelas, metric = "rmse", penalty, mixture)
+
+```
+linreg model that performed best was Preprocessor1_Model1 with a rmse of 2.164
+kknn model that performed best was Preprocessor1_Model10 with a rmse of 2.285
+elas model that performed best was Preprocessor1_Model011 with a rmse of 2.166
+
+Linreg model has lowest rmse out of all. 
+
+#### Question 6
+
+Use `finalize_workflow()` and `fit()` to fit your chosen model to the entire **training set**.
+
+Lastly, use `augment()` to assess the performance of your chosen model on your **testing set**. Compare your model's
+**testing** RMSE to its average RMSE across folds.
+
+```{r}
+finalmodel=finalize_workflow(linreg_wkflw,select_best(tunelinreg))
+finalfit=fit(finalmodel,dtest)
+augment(finalfit, new_data = dtest) %>% rmse(truth = age, estimate = .pred)
+
+
+```
+The RSME is 2.187 which is slightly higher than RMSE across folds being 2.164
+
+### Section 2: Classification (Titanic survival)
+
+#### Question 7
+
+Follow the instructions from [Homework 3]{.underline} to split the data set, stratifying on the outcome variable, `survived`. You can choose the proportions to split the data into. Use *k*-fold cross-validation to create 5 folds from the training set.
+```{r}
+titandata=read.csv('titanic.csv')
+
+titandata=titandata %>% 
+  mutate(survived=factor(survived,levels=c("Yes","No")),pclass=factor(pclass))
+
+titansplt=initial_split(titandata,prop=.7,strata=survived)
+tttrain=training(titansplt)
+tttest=testing(titansplt)
+ttfolds=vfold_cv(tttrain,v=5)
+
+
+```
+
+#### Question 8
+
+Set up the same recipe from [Homework 3]{.underline} -- but this time, add `step_upsample()` so that there are equal proportions of the `Yes` and `No` levels (you'll need to specify the appropriate function arguments). *Note: See Lab 5 for code/tips on handling imbalanced outcomes.*
+```{r}
+titan_recipe=recipe(survived ~ pclass+sex+age+sib_sp+parch+fare,data=tttrain) %>% 
+  step_impute_linear(age,impute_with=imp_vars(sib_sp)) %>% 
+  step_dummy(all_nominal_predictors()) %>% 
+  step_interact(terms=~starts_with('sex'):fare+age:fare) %>% 
+  step_center(all_predictors()) %>% 
+  step_scale(all_predictors()) %>% 
+  step_upsample(survived,over_ratio=1,skip=TRUE)
+
+```
+
+#### Question 9
+
+Set up workflows for three models:
+
+1.  *k*-nearest neighbors with the `kknn` engine, tuning `neighbors`;
+2.  logistic regression;
+3.  elastic net **logistic** regression, tuning `penalty` and `mixture`.
+
+Set up the grids, etc. the same way you did in Question 3. Note that you can use the same grids of parameter values without having to recreate them.
+```{r}
+knnmodtitan=nearest_neighbor(neighbors=tune()) %>% 
+  set_mode("classification") %>% 
+  set_engine("kknn")
+knnwflowt=workflow() %>% 
+  add_model(knnmodtitan) %>% 
+  add_recipe(titan_recipe)
+linregtitan=logistic_reg() %>% 
+  set_mode("classification") %>% 
+  set_engine("glm")
+linregwflowt=workflow() %>% 
+  add_model(linregtitan) %>% 
+  add_recipe(titan_recipe)
+elaslinregtitan=logistic_reg(mixture=tune(),penalty=tune()) %>% 
+  set_mode("classification") %>% 
+  set_engine("glmnet")
+elaslinregwflowt=workflow() %>% 
+  add_model(elaslinregtitan) %>% 
+  add_recipe(titan_recipe)
+
+nghbrgird
+pengrid
+
+
+
+```
+
+#### Question 10
+
+Fit all the models you created in Question 9 to your folded data.
+```{r}
+tunedknn=tune_grid(object=knnwflowt,resamples=ttfolds,grid=nghbrgird)
+tunedlinreg=tune_grid(linregwflowt,ttfolds)
+tunedelas=tune_grid(elaslinregwflowt,resamples=ttfolds,grid=pengrid)
+
+```
+
+#### Question 11
+
+Use `collect_metrics()` to print the mean and standard errors of the performance metric ***area under the ROC curve*** for each model across folds.
+
+Decide which of the models has performed the best. Explain how/why you made this decision.
+```{r}
+collect_metrics(tunedknn)
+collect_metrics(tunedlinreg)
+collect_metrics(tunedelas)
+
+show_best(tunedknn,metric="roc_auc")
+show_best(tunedlinreg,metric="roc_auc")
+show_best(tunedelas,metric="roc_auc")
+```
+Elastic linreg performed best with .8554 highest area under curve out of all three models
+#### Question 12
+
+Use `finalize_workflow()` and `fit()` to fit your chosen model to the entire **training set**.
+
+Lastly, use `augment()` to assess the performance of your chosen model on your **testing set**. Compare your model's **testing** ROC AUC to its average ROC AUC across folds.
+```{r}
+bestmodel <- select_best(tunedelas,metric="roc_auc")
+finalizedwflw <- finalize_workflow(elaslinregwflowt, bestmodel)
+finalfit <- fit(finalizedwflw, tttrain)
+
+augment(finalfit, new_data = tttest) %>% 
+  roc_auc(truth = survived, .pred_Yes)
+
+```
+We achieved the roc auc of .845 on th testing set which is slightly lower than the avg training roc auc of .855
+## Required for 231 Students
+
+Consider the following intercept-only model, with $\epsilon \sim N(0, \sigma^2)$:
+
+$$
+Y=\beta+\epsilon
+$$
+
+where $\beta$ is the parameter that we want to estimate. Suppose that we have $n$ observations of the response, i.e. $y_{1}, ..., y_{n}$, with uncorrelated errors.
+
+### Question 13
+
+Derive the least-squares estimate of $\beta$.
+
+least squares estimate of $\beta$ is 
+$d/dB Sum(\epsilon)=d/dB \Sigma(y_{i}-\beta)^2$
+$=\Sigma2(y_{i}-\beta)d/dB(y_{i}-\beta)$
+$0=\Sigma(y_{i}-\beta)$
+$0=\Sigma(y_{i})-n\beta$
+$\beta=1/n\Sigma(y_{i})$
+
+
+### Question 14
+
+Suppose that we perform leave-one-out cross-validation (LOOCV). Recall that, in LOOCV, we divide the data into $n$ folds.
+
+Derive the covariance between $\hat{\beta}^{(1)}$, or the least-squares estimator of $\beta$ that we obtain by taking the first fold as a training set, and $\hat{\beta}^{(2)}$, the least-squares estimator of $\beta$ that we obtain by taking the second fold as a training set?
+
+
+$Cov(\hat{\beta}^{(1)},\hat{\beta}^{(2)})$= 
